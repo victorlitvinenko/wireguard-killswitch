@@ -33,6 +33,11 @@ internal static class Theme
     public static readonly Color Navy = Color.FromArgb(0x1E, 0x28, 0x7A);
     public static readonly Color Disabled = Color.FromArgb(0xA9, 0xAD, 0xBC);
 
+    public static readonly Color UpdateFill = Color.FromArgb(0xEF, 0xEC, 0xFD);
+    public static readonly Color UpdateBorder = Color.FromArgb(0xD2, 0xC6, 0xF7);
+    public static readonly Color UpdateIconFill = Color.FromArgb(0xDF, 0xD8, 0xFC);
+    public static readonly Color UpdateButtonFill = Color.FromArgb(0xF6, 0xF4, 0xFE);
+
     private static readonly Lazy<Icon> LazyAppIcon = new(CreateAppIcon);
     private static readonly Lazy<EmbeddedFonts> LazyFonts = new(LoadEmbeddedFonts);
 
@@ -123,6 +128,48 @@ internal static class Theme
                 }
                 break;
         }
+        graphics.SmoothingMode = previous;
+    }
+
+    /// <summary>Рисует значок загрузки (стрелка вниз над лотком), вписанный в прямоугольник.</summary>
+    public static void DrawDownloadIcon(Graphics graphics, RectangleF bounds, Color color, float lineWidth)
+    {
+        var size = Math.Min(bounds.Width, bounds.Height);
+        var r = new RectangleF(
+            bounds.X + (bounds.Width - size) / 2,
+            bounds.Y + (bounds.Height - size) / 2,
+            size,
+            size);
+        PointF P(float x, float y) => new(r.X + r.Width * x, r.Y + r.Height * y);
+
+        var previous = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var pen = new Pen(color, lineWidth)
+        {
+            LineJoin = LineJoin.Round,
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+        };
+
+        // Стрелка вниз.
+        graphics.DrawLine(pen, P(0.50f, 0.14f), P(0.50f, 0.63f));
+        graphics.DrawLines(pen, [P(0.29f, 0.44f), P(0.50f, 0.64f), P(0.71f, 0.44f)]);
+
+        // Лоток со скруглёнными нижними углами.
+        var left = r.X + r.Width * 0.16f;
+        var right = r.X + r.Width * 0.84f;
+        var trayTop = r.Y + r.Height * 0.66f;
+        var trayBottom = r.Y + r.Height * 0.86f;
+        var corner = size * 0.08f;
+
+        using var tray = new GraphicsPath();
+        tray.AddLine(left, trayTop, left, trayBottom - corner);
+        tray.AddArc(left, trayBottom - corner * 2, corner * 2, corner * 2, 180, -90);
+        tray.AddLine(left + corner, trayBottom, right - corner, trayBottom);
+        tray.AddArc(right - corner * 2, trayBottom - corner * 2, corner * 2, corner * 2, 90, -90);
+        tray.AddLine(right, trayBottom - corner, right, trayTop);
+        graphics.DrawPath(pen, tray);
+
         graphics.SmoothingMode = previous;
     }
 
