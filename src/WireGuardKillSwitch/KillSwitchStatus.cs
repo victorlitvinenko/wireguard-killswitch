@@ -13,6 +13,7 @@ internal sealed class KillSwitchStatus
     public string? EndpointIP { get; init; }
     public int? EndpointPort { get; init; }
     public string? EndpointHost { get; init; }
+    public bool AllowLan { get; init; }
     public bool BlockSharedAccess { get; init; }
     public string[] Problems { get; init; } = [];
 

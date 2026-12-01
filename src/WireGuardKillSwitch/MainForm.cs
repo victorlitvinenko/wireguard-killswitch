@@ -41,6 +41,7 @@ internal sealed class MainForm : Form
     private readonly InfoRow endpointRow;
     private readonly TextBox endpointBox;
     private readonly Label endpointHint;
+    private readonly OptionCheckBox allowLanCheckBox;
     private readonly UpdateBanner updateBanner;
     private readonly ActionButton actionButton;
     private readonly System.Windows.Forms.Timer networkRefreshTimer;
@@ -52,6 +53,8 @@ internal sealed class MainForm : Form
     private IReadOnlyList<string> tunnels = [];
     private string? selectedTunnel;
     private UpdateInfo? availableUpdate;
+    private bool allowLanPreference = WireGuardInfo.LoadAllowLanPreference();
+    private bool updatingAllowLan;
 
     private EndpointDiscovery? discovery;
 
@@ -186,11 +189,22 @@ internal sealed class MainForm : Form
         {
             AutoSize = true,
             MaximumSize = new Size(ContentWidth, 0),
-            Margin = new Padding(2, 0, 0, 18),
+            Margin = new Padding(2, 0, 0, 12),
             Font = Theme.UiFont(9f),
             ForeColor = Theme.Caption,
             Visible = false,
         };
+
+        allowLanCheckBox = new OptionCheckBox
+        {
+            Width = ContentWidth,
+            Margin = new Padding(0, 0, 0, 18),
+            Font = Theme.UiFont(10f),
+            Text = "Разрешить локальную сеть",
+            Description = "Локальные устройства и WSL (DNS мимо туннеля заблокирован)",
+            Checked = allowLanPreference,
+        };
+        allowLanCheckBox.CheckedChanged += OnAllowLanChanged;
 
         updateBanner = new UpdateBanner
         {
@@ -208,7 +222,7 @@ internal sealed class MainForm : Form
         };
         actionButton.Click += OnActionClick;
 
-        root.Controls.AddRange([header, detailsLabel, problemsBox, tunnelRow, endpointRow, endpointHint, updateBanner, actionButton]);
+        root.Controls.AddRange([header, detailsLabel, problemsBox, tunnelRow, endpointRow, endpointHint, allowLanCheckBox, updateBanner, actionButton]);
         Controls.Add(root);
         AcceptButton = actionButton;
 
@@ -490,6 +504,13 @@ internal sealed class MainForm : Form
         Render();
     }
 
+    private void OnAllowLanChanged(object? sender, EventArgs e)
+    {
+        if (updatingAllowLan || mode != Mode.Off) return;
+        allowLanPreference = allowLanCheckBox.Checked;
+        WireGuardInfo.SaveAllowLanPreference(allowLanPreference);
+    }
+
     // ---------- Включение и выключение ----------
 
     private async void OnActionClick(object? sender, EventArgs e)
@@ -556,23 +577,30 @@ internal sealed class MainForm : Form
             }
         }
 
-        var answer = MessageBox.Show(this,
-            $"Весь исходящий трафик в обход туннеля «{tunnel}» будет заблокирован, " +
-            "в том числе доступ к устройствам локальной сети. Защита сохранится после перезагрузки " +
-            "и будет действовать, пока вы её не выключите.\n\nВключить защиту?",
+        var allowLan = allowLanPreference;
+        var confirmation = allowLan
+            ? $"Исходящий интернет-трафик в обход туннеля «{tunnel}» будет заблокирован. " +
+              "Доступ к локальной сети и WSL сохранится, а DNS-запросы мимо туннеля останутся заблокированы. " +
+              "Защита сохранится после перезагрузки и будет действовать, пока вы её не выключите.\n\nВключить защиту?"
+            : $"Весь исходящий трафик в обход туннеля «{tunnel}» будет заблокирован, " +
+              "в том числе доступ к устройствам локальной сети. Защита сохранится после перезагрузки " +
+              "и будет действовать, пока вы её не выключите.\n\nВключить защиту?";
+        var answer = MessageBox.Show(this, confirmation,
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
         if (answer != DialogResult.Yes) return;
 
-        if (await ChangeProtectionAsync("Enable", tunnel, endpoint.Text, "Не удалось включить защиту."))
+        if (await ChangeProtectionAsync("Enable", tunnel, endpoint.Text, allowLan, "Не удалось включить защиту."))
         {
             WireGuardInfo.SaveEndpoint(tunnel, endpoint.Text);
+            WireGuardInfo.SaveAllowLanPreference(allowLan);
         }
     }
 
     private Task RollbackAsync() =>
-        ChangeProtectionAsync("Rollback", null, null, "Не удалось выключить защиту.");
+        ChangeProtectionAsync("Rollback", null, null, false, "Не удалось выключить защиту.");
 
-    private async Task<bool> ChangeProtectionAsync(string action, string? tunnel, string? endpoint, string failureTitle)
+    private async Task<bool> ChangeProtectionAsync(
+        string action, string? tunnel, string? endpoint, bool allowLan, string failureTitle)
     {
         busy = true;
         changingProtection = true;
@@ -580,7 +608,7 @@ internal sealed class MainForm : Form
         ScriptResult result;
         try
         {
-            result = await ScriptRunner.RunAsync(action, tunnel, endpoint);
+            result = await ScriptRunner.RunAsync(action, tunnel, endpoint, allowLan: allowLan);
         }
         catch (Exception exception)
         {
@@ -698,6 +726,13 @@ internal sealed class MainForm : Form
             }
             RenderEndpointHint();
 
+            // Локальная сеть.
+            var allowLanChecked = mode is Mode.On or Mode.Broken
+                ? status?.AllowLan ?? false
+                : allowLanPreference;
+            SetAllowLanSilently(allowLanChecked);
+            allowLanCheckBox.Enabled = mode == Mode.Off && !busy;
+
             // Уведомление об обновлении.
             var updateVisible = availableUpdate is not null;
             if (availableUpdate is not null)
@@ -751,29 +786,58 @@ internal sealed class MainForm : Form
 
     private void RenderEndpointHint()
     {
-        // Подсказка нужна, только если сервер не удалось взять из настроек туннеля.
+        // Статусы пустого поля показываем внутри самого поля (вместо прочерка), чтобы окно не дёргалось по высоте.
+        // Подсказка под полем остаётся только для предупреждений, когда сервер уже заполнен из резервного источника.
+        var placeholder = "—";
         string? text = null;
         if (mode == Mode.Off && selectedTunnel is not null)
         {
-            text = discovering
-                ? "Определяю адрес сервера…"
-                : endpointSource switch
+            if (discovering)
+            {
+                placeholder = "Определяю адрес сервера…";
+            }
+            else
+            {
+                switch (endpointSource)
                 {
-                    EndpointSource.DnsCache =>
-                        "Имя сервера найдено в кэше DNS. Проверьте, что оно совпадает с настройками туннеля.",
-                    EndpointSource.Connected =>
-                        "Это IP-адрес, к которому подключён туннель. Если в настройках туннеля сервер " +
-                        "указан по имени, впишите имя: иначе после перезагрузки туннель не подключится.",
-                    EndpointSource.None => "Не удалось определить сервер автоматически.",
-                    _ => null,
-                };
+                    case EndpointSource.DnsCache:
+                        text = "Имя сервера найдено в кэше DNS. Проверьте, что оно совпадает с настройками туннеля.";
+                        break;
+                    case EndpointSource.Connected:
+                        text = "Это IP-адрес, к которому подключён туннель. Если в настройках туннеля сервер " +
+                            "указан по имени, впишите имя: иначе после перезагрузки туннель не подключится.";
+                        break;
+                    case EndpointSource.None:
+                        placeholder = "Не удалось определить";
+                        break;
+                }
+            }
+        }
+
+        if (endpointBox.PlaceholderText != placeholder)
+        {
+            endpointBox.PlaceholderText = placeholder;
         }
 
         var hasUpdate = availableUpdate is not null;
         endpointHint.Text = text ?? string.Empty;
         endpointHint.Visible = text is not null;
-        endpointRow.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(text is not null ? 6 : hasUpdate ? 14 : 20));
-        endpointHint.Margin = new Padding(LogicalToDeviceUnits(2), 0, 0, LogicalToDeviceUnits(hasUpdate ? 12 : 18));
+        endpointRow.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(text is not null ? 6 : 14));
+        endpointHint.Margin = new Padding(LogicalToDeviceUnits(2), 0, 0, LogicalToDeviceUnits(12));
+        allowLanCheckBox.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(hasUpdate ? 14 : 18));
+    }
+
+    private void SetAllowLanSilently(bool value)
+    {
+        updatingAllowLan = true;
+        try
+        {
+            allowLanCheckBox.Checked = value;
+        }
+        finally
+        {
+            updatingAllowLan = false;
+        }
     }
 
     private void SetEndpointSilently(string text)

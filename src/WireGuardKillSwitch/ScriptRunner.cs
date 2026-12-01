@@ -53,11 +53,13 @@ internal static class ScriptRunner
             "WindowsPowerShell", "v1.0", "powershell.exe");
 
     public static async Task<ScriptResult> RunAsync(
-        string action, string? tunnelName = null, string? endpoint = null, bool asJson = false, bool useSystem = false)
+        string action, string? tunnelName = null, string? endpoint = null,
+        bool asJson = false, bool useSystem = false, bool allowLan = false)
     {
         var invocation = new StringBuilder("& $sb -Action ").Append(Quote(action));
         if (tunnelName is not null) invocation.Append(" -TunnelName ").Append(Quote(tunnelName));
         if (endpoint is not null) invocation.Append(" -Endpoint ").Append(Quote(endpoint));
+        if (allowLan) invocation.Append(" -AllowLan");
         if (asJson) invocation.Append(" -AsJson");
         if (useSystem) invocation.Append(" -UseSystem");
 

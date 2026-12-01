@@ -8,6 +8,8 @@
 .EXAMPLE
     .\WireGuardKillSwitch.ps1 Enable -TunnelName 'MyVPN' -Endpoint 'vpn.example.com:51820'
 .EXAMPLE
+    .\WireGuardKillSwitch.ps1 Enable -TunnelName 'MyVPN' -Endpoint 'vpn.example.com:51820' -AllowLan
+.EXAMPLE
     .\WireGuardKillSwitch.ps1 Status
 .EXAMPLE
     .\WireGuardKillSwitch.ps1 Status -AsJson
@@ -20,10 +22,14 @@
     A hostname is resolved to IPv4 at Enable and pinned in the Windows hosts
     file until Rollback, so WireGuard can reconnect without external DNS.
     If the server IP changes, run Rollback, reconnect, and run Enable again.
-    The outbound policy also affects local-network connections. It permits
-    Windows DHCPv4 and UDP to the VPN server outside the tunnel.
+    By default, the outbound policy also blocks local-network connections and
+    permits only the tunnel, Windows DHCPv4, and UDP to the VPN server.
+    With -AllowLan, outbound IPv4 traffic to private and link-local subnets
+    (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16) is allowed
+    over TCP/UDP (excluding DNS ports 53 and 853) and ICMPv4.
     If an external allow is scoped to SharedAccess, the script blocks that
-    service's outbound traffic while protection is enabled.
+    service's outbound traffic while protection is enabled (or restricts it
+    to non-DNS LAN traffic when -AllowLan is used).
     The backup is stored under HKLM\SOFTWARE\WireGuardKillSwitch.
     Status -AsJson prints one JSON object with State = Off, On or Broken
     instead of text, and does not fail when the configuration is broken.
@@ -43,6 +49,7 @@ param(
 
     [string]$TunnelName,
     [string]$Endpoint,
+    [switch]$AllowLan,
     [switch]$AsJson,
     [switch]$UseSystem
 )
@@ -57,9 +64,29 @@ $profileNames = @('Domain', 'Private', 'Public')
 $tunnelRule = 'WireGuardKillSwitch-Tunnel'
 $endpointRule = 'WireGuardKillSwitch-Endpoint'
 $dhcpRule = 'WireGuardKillSwitch-DhcpV4'
-$allowRuleNames = @($tunnelRule, $endpointRule, $dhcpRule)
+$baseAllowRuleNames = @($tunnelRule, $endpointRule, $dhcpRule)
+$lanTcpRule = 'WireGuardKillSwitch-LanTcp'
+$lanUdpRule = 'WireGuardKillSwitch-LanUdp'
+$lanIcmpRule = 'WireGuardKillSwitch-LanIcmpV4'
+$lanAllowRuleNames = @($lanTcpRule, $lanUdpRule, $lanIcmpRule)
 $sharingBlockRule = 'WireGuardKillSwitch-BlockSharedAccess'
-$ruleNames = $allowRuleNames + $sharingBlockRule
+$sharingBlockLanDnsUdpRule = 'WireGuardKillSwitch-BlockSharedAccessLanDnsUdp'
+$sharingBlockLanDnsTcpRule = 'WireGuardKillSwitch-BlockSharedAccessLanDnsTcp'
+$sharingBlockRuleNames = @($sharingBlockRule, $sharingBlockLanDnsUdpRule, $sharingBlockLanDnsTcpRule)
+$ruleNames = $baseAllowRuleNames + $lanAllowRuleNames + $sharingBlockRuleNames
+$lanAddresses = @('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16')
+$nonLanAddresses = @(
+    '0.0.0.0-9.255.255.255'
+    '11.0.0.0-126.255.255.255'
+    '128.0.0.0-169.253.255.255'
+    '169.255.0.0-172.15.255.255'
+    '172.32.0.0-192.167.255.255'
+    '192.169.0.0-255.255.255.254'
+    '::/1'
+    '8000::/1'
+)
+$dnsPorts = @('53', '853')
+$lanNonDnsPorts = @('1-52', '54-852', '854-65535')
 $hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 # Use a one-to-one byte conversion to preserve existing text and its encoding.
 $hostsEncoding = [Text.Encoding]::GetEncoding(28591)
@@ -110,9 +137,109 @@ function Test-SharingAllow($rule) {
     return [string]$security.OverrideBlockRules -in @('False', 'NotConfigured', '0')
 }
 
-function Test-SharingBlock {
-    $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -Action Block |
-        Where-Object { $_.Name -eq $sharingBlockRule -and $_.Profile -eq 'Any' -and $_.PolicyStoreSourceType -eq 'Local' })
+function Get-IpPrefixRange([Net.IPAddress]$address, [int]$prefixLength) {
+    $bytes = $address.GetAddressBytes()
+    $start = New-Object byte[] $bytes.Length
+    $end = New-Object byte[] $bytes.Length
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        $bits = [Math]::Max(0, [Math]::Min(8, $prefixLength - ($i * 8)))
+        if ($bits -eq 8) {
+            $mask = [byte]255
+        } elseif ($bits -eq 0) {
+            $mask = [byte]0
+        } else {
+            $mask = [byte](256 - [Math]::Pow(2, 8 - $bits))
+        }
+        $invMask = [byte](255 - $mask)
+        $start[$i] = [byte]($bytes[$i] -band $mask)
+        $end[$i] = [byte]($start[$i] -bor $invMask)
+    }
+    ([Net.IPAddress]::new($start)).ToString() + '-' + ([Net.IPAddress]::new($end)).ToString()
+}
+
+function Get-IpMaskRange([Net.IPAddress]$address, [Net.IPAddress]$maskAddress) {
+    $bytes = $address.GetAddressBytes()
+    $maskBytes = $maskAddress.GetAddressBytes()
+    if ($bytes.Length -ne $maskBytes.Length) { return $null }
+    $start = New-Object byte[] $bytes.Length
+    $end = New-Object byte[] $bytes.Length
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        $start[$i] = [byte]($bytes[$i] -band $maskBytes[$i])
+        $end[$i] = [byte]($start[$i] -bor (255 - $maskBytes[$i]))
+    }
+    ([Net.IPAddress]::new($start)).ToString() + '-' + ([Net.IPAddress]::new($end)).ToString()
+}
+
+function Format-FirewallAddresses([object[]]$addresses) {
+    $normalized = @(foreach ($raw in $addresses) {
+        $item = ([string]$raw).Trim()
+        if ([string]::IsNullOrEmpty($item)) { continue }
+        if ($item -eq 'Any') { 'Any'; continue }
+        if ($item -match '^([^/\-]+)-([^/\-]+)$') {
+            $first = $null
+            $second = $null
+            if ([Net.IPAddress]::TryParse($Matches[1], [ref]$first) -and
+                [Net.IPAddress]::TryParse($Matches[2], [ref]$second)) {
+                "$($first.ToString())-$($second.ToString())"
+                continue
+            }
+        }
+        if ($item -match '^([^/]+)/([^/]+)$') {
+            $ip = $null
+            if ([Net.IPAddress]::TryParse($Matches[1], [ref]$ip)) {
+                $suffix = $Matches[2]
+                $maxPrefix = if ($ip.AddressFamily -eq 'InterNetwork') { 32 } else { 128 }
+                if ($suffix -match '^\d+$') {
+                    $prefix = [int]$suffix
+                    if ($prefix -ge 0 -and $prefix -le $maxPrefix) {
+                        Get-IpPrefixRange $ip $prefix
+                        continue
+                    }
+                } else {
+                    $maskIp = $null
+                    if ([Net.IPAddress]::TryParse($suffix, [ref]$maskIp)) {
+                        $range = Get-IpMaskRange $ip $maskIp
+                        if ($range) { $range; continue }
+                    }
+                }
+            }
+        }
+        $single = $null
+        if ([Net.IPAddress]::TryParse($item, [ref]$single)) {
+            "$($single.ToString())-$($single.ToString())"
+            continue
+        }
+        $item
+    })
+    if ($normalized.Count -eq 0) { return 'Any' }
+    ($normalized | Sort-Object -Unique) -join ','
+}
+
+function Format-FirewallProtocol([object]$protocol) {
+    switch ([string]$protocol) {
+        '1'   { 'ICMPv4' }
+        '6'   { 'TCP' }
+        '17'  { 'UDP' }
+        '58'  { 'ICMPv6' }
+        '256' { 'Any' }
+        ''    { 'Any' }
+        default { [string]$protocol }
+    }
+}
+
+function Format-FirewallPorts([object[]]$ports) {
+    $items = @(foreach ($raw in $ports) {
+        $item = ([string]$raw).Trim()
+        if (-not [string]::IsNullOrEmpty($item)) { $item }
+    })
+    if ($items.Count -eq 0) { return 'Any' }
+    ($items | Sort-Object -Unique) -join ','
+}
+
+function Test-BlockRule($activeBlocks, [string]$name, [string]$serviceName, [object[]]$expectedRemoteAddresses, [string]$expectedProtocol, [object[]]$expectedRemotePorts) {
+    $rules = @($activeBlocks | Where-Object {
+        $_.Name -eq $name -and $_.Profile -eq 'Any' -and $_.PolicyStoreSourceType -eq 'Local'
+    })
     if ($rules.Count -ne 1) { return $false }
 
     $rule = $rules[0]
@@ -122,12 +249,24 @@ function Test-SharingBlock {
     $interfaceType = Get-NetFirewallInterfaceTypeFilter -AssociatedNetFirewallRule $rule
     $addresses = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule
     $ports = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule
-    return ($service.Service -eq 'SharedAccess' -and $application.Program -eq 'Any' -and
+    return ($service.Service -eq $serviceName -and $application.Program -eq 'Any' -and
         $application.Package -in @('Any', '', $null) -and ($interface.InterfaceAlias -join ',') -eq 'Any' -and
         ($interfaceType.InterfaceType -join ',') -eq 'Any' -and
-        ($addresses.LocalAddress -join ',') -eq 'Any' -and ($addresses.RemoteAddress -join ',') -eq 'Any' -and
-        [string]$ports.Protocol -in @('Any', '256') -and ($ports.LocalPort -join ',') -eq 'Any' -and
-        ($ports.RemotePort -join ',') -eq 'Any')
+        (Format-FirewallAddresses @($addresses.LocalAddress)) -eq 'Any' -and
+        (Format-FirewallAddresses @($addresses.RemoteAddress)) -eq (Format-FirewallAddresses $expectedRemoteAddresses) -and
+        (Format-FirewallProtocol $ports.Protocol) -eq $expectedProtocol -and
+        (Format-FirewallPorts @($ports.LocalPort)) -eq 'Any' -and
+        (Format-FirewallPorts @($ports.RemotePort)) -eq (Format-FirewallPorts $expectedRemotePorts))
+}
+
+function Test-SharingBlock([bool]$allowLan) {
+    $activeBlocks = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -Action Block)
+    if ($allowLan) {
+        return (Test-BlockRule $activeBlocks $sharingBlockRule 'SharedAccess' $nonLanAddresses 'Any' @('Any')) -and
+            (Test-BlockRule $activeBlocks $sharingBlockLanDnsUdpRule 'SharedAccess' $lanAddresses 'UDP' $dnsPorts) -and
+            (Test-BlockRule $activeBlocks $sharingBlockLanDnsTcpRule 'SharedAccess' $lanAddresses 'TCP' $dnsPorts)
+    }
+    return Test-BlockRule $activeBlocks $sharingBlockRule 'SharedAccess' @('Any') 'Any' @('Any')
 }
 
 function Read-Backup {
@@ -387,18 +526,27 @@ function Get-PolicyProblems($backup) {
         }
     }
 
+    $allowLan = [bool]($backup.PSObject.Properties['AllowLan'] -and $backup.AllowLan)
+    $expectedAllowRules = @($baseAllowRuleNames)
+    if ($allowLan) {
+        $expectedAllowRules += $lanAllowRuleNames
+    }
+
     $effective = @(Get-EffectiveAllows)
     $sharingBlocked = $false
     if ($backup.PSObject.Properties['BlockSharedAccess'] -and $backup.BlockSharedAccess) {
-        $sharingBlocked = Test-SharingBlock
+        $sharingBlocked = Test-SharingBlock $allowLan
         if (-not $sharingBlocked) { 'The expected outbound SharedAccess block is missing or has changed.' }
     }
-    foreach ($rule in $effective | Where-Object { $_.Name -notin $allowRuleNames }) {
+    foreach ($rule in $effective | Where-Object { $_.Name -notin $expectedAllowRules }) {
         if (-not ($sharingBlocked -and (Test-SharingAllow $rule))) {
             "Unexpected outbound allow: $($rule.DisplayName) [$($rule.Name)]"
         }
     }
-    foreach ($name in $allowRuleNames) {
+    $expectedLanAddresses = Format-FirewallAddresses $lanAddresses
+    $expectedLanPorts = Format-FirewallPorts $lanNonDnsPorts
+    $expectedEndpointAddress = Format-FirewallAddresses @($backup.EndpointIP)
+    foreach ($name in $expectedAllowRules) {
         $matchingRules = @($effective | Where-Object { $_.Name -eq $name })
         if ($matchingRules.Count -ne 1) {
             "Expected outbound allow is missing or duplicated: $name"
@@ -409,26 +557,23 @@ function Get-PolicyProblems($backup) {
         $address = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $rule
         $ports = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule
         $service = Get-NetFirewallServiceFilter -AssociatedNetFirewallRule $rule
-        $protocol = switch ([string]$ports.Protocol) {
-            '17' { 'UDP' }
-            '256' { 'Any' }
-            default { [string]$ports.Protocol }
-        }
         $actual = @(
             $rule.Profile
             $interface.InterfaceAlias -join ','
-            $address.RemoteAddress -join ','
-            $protocol
-            $ports.LocalPort -join ','
-            $ports.RemotePort -join ','
+            (Format-FirewallAddresses @($address.RemoteAddress))
+            (Format-FirewallProtocol $ports.Protocol)
+            (Format-FirewallPorts @($ports.LocalPort))
+            (Format-FirewallPorts @($ports.RemotePort))
             $service.Service
         ) -join '|'
         $expected = switch ($name) {
             $tunnelRule   { "Any|$($backup.TunnelName)|Any|Any|Any|Any|Any" }
-            $endpointRule { "Any|Any|$($backup.EndpointIP)|UDP|Any|$($backup.EndpointPort)|Any" }
+            $endpointRule { "Any|Any|$expectedEndpointAddress|UDP|Any|$($backup.EndpointPort)|Any" }
             $dhcpRule     { 'Any|Any|Any|UDP|68|67|Dhcp' }
+            $lanTcpRule   { "Any|Any|$expectedLanAddresses|TCP|Any|$expectedLanPorts|Any" }
+            $lanUdpRule   { "Any|Any|$expectedLanAddresses|UDP|Any|$expectedLanPorts|Any" }
+            $lanIcmpRule  { "Any|Any|$expectedLanAddresses|ICMPv4|Any|Any|Any" }
         }
-        $actual = $actual -replace '/32(?=\|)', ''
         if ($actual -ne $expected) {
             "Outbound allow differs from the saved settings: $name"
         }
@@ -473,6 +618,9 @@ if ($PSBoundParameters.ContainsKey('TunnelName') -and $Action -notin @('Enable',
 if ($PSBoundParameters.ContainsKey('Endpoint') -and $Action -ne 'Enable') {
     throw 'Endpoint is only used with Enable.'
 }
+if ($AllowLan -and $Action -ne 'Enable') {
+    throw 'AllowLan is only used with Enable.'
+}
 if ($AsJson -and $Action -ne 'Status') {
     throw 'AsJson is only used with Status.'
 }
@@ -515,6 +663,7 @@ try {
                     EndpointIP        = $null
                     EndpointPort      = $null
                     EndpointHost      = $null
+                    AllowLan          = $false
                     BlockSharedAccess = $false
                     Problems          = @()
                 }
@@ -530,6 +679,7 @@ try {
                     $result.EndpointIP = Get-BackupText $backup 'EndpointIP'
                     if ($backup.PSObject.Properties['EndpointPort']) { $result.EndpointPort = [int]$backup.EndpointPort }
                     $result.EndpointHost = Get-BackupText $backup 'EndpointHost'
+                    $result.AllowLan = [bool]($backup.PSObject.Properties['AllowLan'] -and $backup.AllowLan)
                     $result.BlockSharedAccess = [bool]($backup.PSObject.Properties['BlockSharedAccess'] -and $backup.BlockSharedAccess)
                     $result.Problems = [string[]]$problems
                 }
@@ -546,14 +696,24 @@ try {
                 throw 'Kill switch: configuration incomplete or changed. Run Rollback before enabling again.'
             }
             $tunnelActive = Test-TunnelAdapter $backup.TunnelName
+            $allowLanEnabled = [bool]($backup.PSObject.Properties['AllowLan'] -and $backup.AllowLan)
             Write-Output 'Kill switch: ON (firewall policy check passed).'
             Write-Output "WireGuard adapter: $($backup.TunnelName). Up: $tunnelActive."
             Write-Output "Allowed VPN endpoint: $($backup.EndpointIP):$($backup.EndpointPort)/UDP."
             if ($backup.PSObject.Properties['EndpointHost'] -and $backup.EndpointHost) {
                 Write-Output "Pinned hostname: $($backup.EndpointHost)."
             }
+            if ($allowLanEnabled) {
+                Write-Output 'Local network (LAN): allowed (DNS ports 53 and 853 remain blocked outside the tunnel).'
+            } else {
+                Write-Output 'Local network (LAN): blocked.'
+            }
             if ($backup.PSObject.Properties['BlockSharedAccess'] -and $backup.BlockSharedAccess) {
-                Write-Output 'Windows Internet Connection Sharing outbound traffic: blocked.'
+                if ($allowLanEnabled) {
+                    Write-Output 'Windows Internet Connection Sharing outbound traffic: restricted to LAN (non-DNS).'
+                } else {
+                    Write-Output 'Windows Internet Connection Sharing outbound traffic: blocked.'
+                }
             }
         }
         'Rollback' {
@@ -636,6 +796,7 @@ try {
                 EndpointPort  = $port
                 EndpointHost  = $hostname
                 HostsEntry    = $hostsEntry
+                AllowLan      = $AllowLan.IsPresent
                 BlockSharedAccess = $blockSharing
                 Profiles      = @(Get-NetFirewallProfile -PolicyStore PersistentStore | ForEach-Object {
                     @{ Name = [string]$_.Name; DefaultOutboundAction = [string]$_.DefaultOutboundAction }
@@ -658,8 +819,27 @@ try {
                 New-NetFirewallRule @common -Name $tunnelRule -DisplayName 'WireGuard kill switch - tunnel' -InterfaceAlias $TunnelName | Out-Null
                 New-NetFirewallRule @common -Name $endpointRule -DisplayName 'WireGuard kill switch - VPN endpoint' -Protocol UDP -RemoteAddress $ipText -RemotePort $port | Out-Null
                 New-NetFirewallRule @common -Name $dhcpRule -DisplayName 'WireGuard kill switch - Windows DHCPv4' -Protocol UDP -LocalPort 68 -RemotePort 67 -Service Dhcp | Out-Null
+                if ($AllowLan) {
+                    New-NetFirewallRule @common -Name $lanTcpRule -DisplayName 'WireGuard kill switch - LAN (TCP, no DNS)' -Protocol TCP -RemoteAddress $lanAddresses -RemotePort $lanNonDnsPorts | Out-Null
+                    New-NetFirewallRule @common -Name $lanUdpRule -DisplayName 'WireGuard kill switch - LAN (UDP, no DNS)' -Protocol UDP -RemoteAddress $lanAddresses -RemotePort $lanNonDnsPorts | Out-Null
+                    New-NetFirewallRule @common -Name $lanIcmpRule -DisplayName 'WireGuard kill switch - LAN (ICMPv4)' -Protocol ICMPv4 -RemoteAddress $lanAddresses | Out-Null
+                }
                 if ($blockSharing) {
-                    New-NetFirewallRule -PolicyStore PersistentStore -Profile Any -Direction Outbound -Action Block -Enabled True -Name $sharingBlockRule -DisplayName 'WireGuard kill switch - block Internet Connection Sharing' -Service SharedAccess | Out-Null
+                    $blockCommon = @{
+                        PolicyStore = 'PersistentStore'
+                        Profile     = 'Any'
+                        Direction   = 'Outbound'
+                        Action      = 'Block'
+                        Enabled     = 'True'
+                        Service     = 'SharedAccess'
+                    }
+                    if ($AllowLan) {
+                        New-NetFirewallRule @blockCommon -Name $sharingBlockRule -DisplayName 'WireGuard kill switch - block Internet Connection Sharing (non-LAN)' -RemoteAddress $nonLanAddresses | Out-Null
+                        New-NetFirewallRule @blockCommon -Name $sharingBlockLanDnsUdpRule -DisplayName 'WireGuard kill switch - block Internet Connection Sharing LAN DNS (UDP)' -Protocol UDP -RemoteAddress $lanAddresses -RemotePort $dnsPorts | Out-Null
+                        New-NetFirewallRule @blockCommon -Name $sharingBlockLanDnsTcpRule -DisplayName 'WireGuard kill switch - block Internet Connection Sharing LAN DNS (TCP)' -Protocol TCP -RemoteAddress $lanAddresses -RemotePort $dnsPorts | Out-Null
+                    } else {
+                        New-NetFirewallRule @blockCommon -Name $sharingBlockRule -DisplayName 'WireGuard kill switch - block Internet Connection Sharing' | Out-Null
+                    }
                 }
                 foreach ($rule in $allowsToDisable) {
                     Set-NetFirewallRule -InputObject $rule -Enabled False

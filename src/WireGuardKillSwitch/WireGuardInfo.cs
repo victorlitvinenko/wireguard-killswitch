@@ -6,7 +6,9 @@ namespace WireGuardKillSwitch;
 /// <summary>Сведения об официальном клиенте WireGuard.</summary>
 internal static class WireGuardInfo
 {
+    private const string SettingsKey = @"Software\WireGuardKillSwitch";
     private const string EndpointsKey = @"Software\WireGuardKillSwitch\Endpoints";
+    private const string AllowLanValue = "AllowLan";
 
     /// <summary>Имена подключённых туннелей WireGuard (совпадают с именами сетевых адаптеров).</summary>
     public static IReadOnlyList<string> GetActiveTunnels()
@@ -67,6 +69,33 @@ internal static class WireGuardInfo
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             // Запоминать сервер необязательно: при следующем запуске его можно ввести заново.
+        }
+    }
+
+    /// <summary>Настройка «Разрешить локальную сеть»; по умолчанию включена.</summary>
+    public static bool LoadAllowLanPreference()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(SettingsKey);
+            return key?.GetValue(AllowLanValue) is int value ? value != 0 : true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return true;
+        }
+    }
+
+    public static void SaveAllowLanPreference(bool allowLan)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(SettingsKey);
+            key.SetValue(AllowLanValue, allowLan ? 1 : 0, RegistryValueKind.DWord);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Запоминать настройку необязательно.
         }
     }
 }
