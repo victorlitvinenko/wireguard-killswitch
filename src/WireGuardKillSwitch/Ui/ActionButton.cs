@@ -7,6 +7,9 @@ namespace WireGuardKillSwitch.Ui;
 internal sealed class ActionButton : Control, IButtonControl
 {
     private bool filled = true;
+    private Color? accentColor;
+    private Color? surfaceColor;
+    private int cornerRadius = 8;
     private bool hovered;
     private bool pressed;
 
@@ -27,6 +30,44 @@ internal sealed class ActionButton : Control, IButtonControl
         {
             if (filled == value) return;
             filled = value;
+            Invalidate();
+        }
+    }
+
+    /// <summary>Пользовательский акцентный цвет кнопки; null — стандартный цвет темы.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color? AccentColor
+    {
+        get => accentColor;
+        set
+        {
+            if (accentColor == value) return;
+            accentColor = value;
+            Invalidate();
+        }
+    }
+
+    /// <summary>Фон кнопки в режиме с рамкой; null — <see cref="Theme.Surface"/>.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color? SurfaceColor
+    {
+        get => surfaceColor;
+        set
+        {
+            if (surfaceColor == value) return;
+            surfaceColor = value;
+            Invalidate();
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int CornerRadius
+    {
+        get => cornerRadius;
+        set
+        {
+            if (cornerRadius == value) return;
+            cornerRadius = value;
             Invalidate();
         }
     }
@@ -58,15 +99,16 @@ internal sealed class ActionButton : Control, IButtonControl
         graphics.Clear(Parent?.BackColor ?? Theme.Window);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-        var accent = filled ? Theme.Primary : Theme.Navy;
+        var accent = accentColor ?? (filled ? Theme.Primary : Theme.Navy);
         if (!Enabled) accent = Theme.Disabled;
         else if (pressed) accent = Theme.Mix(accent, Color.Black, 0.2f);
         else if (hovered) accent = Theme.Mix(accent, Color.Black, 0.1f);
 
         var borderWidth = 1.5f * scale;
         var bounds = new RectangleF(borderWidth / 2, borderWidth / 2, Width - borderWidth - 1, Height - borderWidth - 1);
-        using var path = Theme.RoundedRect(bounds, 8 * scale);
+        using var path = Theme.RoundedRect(bounds, cornerRadius * scale);
 
+        var surface = surfaceColor ?? Theme.Surface;
         Color textColor;
         if (filled)
         {
@@ -76,7 +118,7 @@ internal sealed class ActionButton : Control, IButtonControl
         }
         else
         {
-            var background = Enabled && (hovered || pressed) ? Theme.Mix(Theme.Surface, accent, 0.06f) : Theme.Surface;
+            var background = Enabled && (hovered || pressed) ? Theme.Mix(surface, accent, 0.08f) : surface;
             using var brush = new SolidBrush(background);
             graphics.FillPath(brush, path);
             using var pen = new Pen(accent, borderWidth);
@@ -91,7 +133,7 @@ internal sealed class ActionButton : Control, IButtonControl
         {
             var inset = (int)(5 * scale);
             ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(ClientRectangle, -inset, -inset),
-                textColor, filled ? accent : Theme.Surface);
+                textColor, filled ? accent : surface);
         }
     }
 

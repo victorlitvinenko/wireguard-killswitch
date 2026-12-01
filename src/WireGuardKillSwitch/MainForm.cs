@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using WireGuardKillSwitch.Ui;
@@ -40,14 +41,17 @@ internal sealed class MainForm : Form
     private readonly InfoRow endpointRow;
     private readonly TextBox endpointBox;
     private readonly Label endpointHint;
+    private readonly UpdateBanner updateBanner;
     private readonly ActionButton actionButton;
     private readonly System.Windows.Forms.Timer networkRefreshTimer;
+    private readonly CancellationTokenSource closingCts = new();
 
     private Mode mode = Mode.Checking;
     private KillSwitchStatus? status;
     private string? errorText;
     private IReadOnlyList<string> tunnels = [];
     private string? selectedTunnel;
+    private UpdateInfo? availableUpdate;
 
     private EndpointDiscovery? discovery;
 
@@ -188,6 +192,14 @@ internal sealed class MainForm : Form
             Visible = false,
         };
 
+        updateBanner = new UpdateBanner
+        {
+            Size = new Size(ContentWidth, 58),
+            Margin = new Padding(0, 0, 0, 14),
+            Visible = false,
+        };
+        updateBanner.DownloadClick += OnDownloadUpdateClick;
+
         actionButton = new ActionButton
         {
             Size = new Size(ContentWidth, 52),
@@ -196,7 +208,7 @@ internal sealed class MainForm : Form
         };
         actionButton.Click += OnActionClick;
 
-        root.Controls.AddRange([header, detailsLabel, problemsBox, tunnelRow, endpointRow, endpointHint, actionButton]);
+        root.Controls.AddRange([header, detailsLabel, problemsBox, tunnelRow, endpointRow, endpointHint, updateBanner, actionButton]);
         Controls.Add(root);
         AcceptButton = actionButton;
 
@@ -212,6 +224,7 @@ internal sealed class MainForm : Form
     {
         base.OnShown(e);
         ActiveControl = actionButton;
+        _ = CheckForUpdateAsync();
         await RefreshStatusAsync();
     }
 
@@ -234,6 +247,8 @@ internal sealed class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        closingCts.Cancel();
+        closingCts.Dispose();
         NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkChanged;
         networkRefreshTimer.Dispose();
@@ -586,6 +601,32 @@ internal sealed class MainForm : Form
         return result.Success;
     }
 
+    // ---------- Обновления ----------
+
+    private async Task CheckForUpdateAsync()
+    {
+        var token = closingCts.Token;
+        var update = await UpdateChecker.CheckAsync(GetAppVersion(), token);
+        if (update is null || IsDisposed || token.IsCancellationRequested) return;
+        availableUpdate = update;
+        Render();
+    }
+
+    private void OnDownloadUpdateClick(object? sender, EventArgs e)
+    {
+        var url = availableUpdate?.ReleaseUrl ?? UpdateChecker.ReleasesUrl;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception exception)
+        {
+            MessageBox.Show(this,
+                $"Не удалось открыть страницу релизов:\n{url}\n\n{exception.Message}",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     // ---------- Отображение ----------
 
     private void Render()
@@ -594,6 +635,7 @@ internal sealed class MainForm : Form
         var previousDetailsVisible = detailsLabel.Visible;
         var previousProblemsVisible = problemsBox.Visible;
         var previousHintVisible = endpointHint.Visible;
+        var previousUpdateVisible = updateBanner.Visible;
 
         SuspendLayout();
         root.SuspendLayout();
@@ -656,6 +698,14 @@ internal sealed class MainForm : Form
             }
             RenderEndpointHint();
 
+            // Уведомление об обновлении.
+            var updateVisible = availableUpdate is not null;
+            if (availableUpdate is not null)
+            {
+                updateBanner.Version = availableUpdate.Version;
+            }
+            if (updateBanner.Visible != updateVisible) updateBanner.Visible = updateVisible;
+
             // Кнопка.
             switch (mode)
             {
@@ -691,7 +741,8 @@ internal sealed class MainForm : Form
         if (Height != previousHeight ||
             detailsLabel.Visible != previousDetailsVisible ||
             problemsBox.Visible != previousProblemsVisible ||
-            endpointHint.Visible != previousHintVisible)
+            endpointHint.Visible != previousHintVisible ||
+            updateBanner.Visible != previousUpdateVisible)
         {
             root.Invalidate(true);
             Update();
@@ -718,9 +769,11 @@ internal sealed class MainForm : Form
                 };
         }
 
+        var hasUpdate = availableUpdate is not null;
         endpointHint.Text = text ?? string.Empty;
         endpointHint.Visible = text is not null;
-        endpointRow.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(text is null ? 20 : 6));
+        endpointRow.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(text is not null ? 6 : hasUpdate ? 14 : 20));
+        endpointHint.Margin = new Padding(LogicalToDeviceUnits(2), 0, 0, LogicalToDeviceUnits(hasUpdate ? 12 : 18));
     }
 
     private void SetEndpointSilently(string text)
