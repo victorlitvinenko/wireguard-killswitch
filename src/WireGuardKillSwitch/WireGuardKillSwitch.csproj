@@ -9,7 +9,7 @@
     <AssemblyName>WireGuardKillSwitch</AssemblyName>
     <RootNamespace>WireGuardKillSwitch</RootNamespace>
     <Product>WireGuard Kill Switch</Product>
-    <Version>0.0.6</Version>
+    <Version>0.0.7</Version>
 
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
