@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>WireGuardKillSwitch</AssemblyName>
+    <RootNamespace>WireGuardKillSwitch</RootNamespace>
+    <Product>WireGuard Kill Switch</Product>
+    <Version>1.0.0</Version>
+
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+
+    <!-- Один исполняемый файл без зависимостей для 64-разрядной Windows. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <!-- Позволяет собирать проект и в Linux/WSL. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\scripts\WireGuardKillSwitch.ps1" LogicalName="WireGuardKillSwitch.ps1" />
+    <EmbeddedResource Include="Fonts\Inter-Regular.ttf" LogicalName="Fonts.Inter-Regular.ttf" />
+    <EmbeddedResource Include="Fonts\Inter-SemiBold.ttf" LogicalName="Fonts.Inter-SemiBold.ttf" />
+    <EmbeddedResource Include="Fonts\Inter-Bold.ttf" LogicalName="Fonts.Inter-Bold.ttf" />
+    <EmbeddedResource Include="Fonts\JetBrainsMono-Regular.ttf" LogicalName="Fonts.JetBrainsMono-Regular.ttf" />
+  </ItemGroup>
+
+</Project>
