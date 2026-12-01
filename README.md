@@ -1,85 +1,90 @@
 # WireGuard Kill Switch
 
-Программа для Windows 10 и 11, которая одной кнопкой включает и выключает постоянную блокировку
-исходящего трафика в обход туннеля официального клиента WireGuard.
+A Windows 10 and 11 app that enables and disables a persistent outbound kill switch for the official
+WireGuard client with a single button.
 
-- `scripts/WireGuardKillSwitch.ps1` — скрипт, который настраивает брандмауэр Windows. Его можно
-  запускать и отдельно, в 64-разрядном PowerShell от имени администратора.
-- `src/WireGuardKillSwitch` — программа на .NET 10 (WinForms). Скрипт встроен в неё и при запуске
-  передаётся в Windows PowerShell через стандартный ввод, на диск он не записывается.
+**[Download latest WireGuardKillSwitch.exe](https://github.com/victorlitvinenko/wireguard-killswitch/releases/latest/download/WireGuardKillSwitch.exe)** ([release page & checksums](https://github.com/victorlitvinenko/wireguard-killswitch/releases/latest))
 
-## Как работает программа
+<img src="docs/screenshot.jpg" alt="WireGuard Kill Switch" width="378" />
 
-- При запуске программа запрашивает права администратора (UAC) и проверяет состояние командой
-  `Status -AsJson`.
-- Туннель определяется автоматически: это подключённый сетевой адаптер `WireGuard Tunnel`. Если
-  подключено несколько туннелей, нужный выбирается щелчком по имени.
-- Сервер VPN нужно указать так же, как в настройках туннеля. Если там указано имя (например,
-  `vpn.example.com:51820`), скрипт закрепит его в файле hosts, и туннель сможет переподключиться
-  без внешнего DNS. С IP-адресом вместо имени туннель после перезагрузки не подключится.
-  Программа подставляет сервер сама (команда скрипта `Discover -UseSystem`), в таком порядке:
-  1. из настроек туннеля;
-  2. сервер, указанный при прошлом включении (`HKCU\Software\WireGuardKillSwitch\Endpoints`);
-  3. имя из кэша DNS Windows, которое сейчас указывает на подключённый сервер;
-  4. IP-адрес подключённого сервера из `wg.exe show <туннель> endpoints`.
-- Настройки туннеля (`C:\Program Files\WireGuard\Data\Configurations\<туннель>.conf.dpapi`)
-  читаются без вопросов, как только выбран туннель. Клиент WireGuard шифрует их через DPAPI для
-  учётной записи SYSTEM, поэтому скрипт создаёт одноразовую задачу планировщика от имени SYSTEM.
-  Задача возвращает только строки `Endpoint` (через `HKLM\SOFTWARE\WireGuardKillSwitch\Discovery`)
-  и сразу удаляется. Ключи туннеля никуда не передаются. Прочитанное запоминается до закрытия
-  программы. Антивирус может обратить внимание на такое действие. Если туннель установлен из
-  обычного файла `.conf`, он читается напрямую, без задачи.
-- Перед включением программа проверяет сервер: порт и IP-адрес должны совпадать с подключённым
-  сервером, имя должно указывать на этот адрес, а если настройки туннеля прочитаны — сервер должен
-  совпадать с ними. Если сервер указан IP-адресом, а в кэше DNS для него есть имя, программа
-  предложит использовать имя.
-- «Разрешить локальную сеть» (включено по умолчанию, флаг `-AllowLan` у скрипта) разрешает
-  исходящий IPv4-трафик в локальные и link-local подсети (`10.0.0.0/8`, `172.16.0.0/12`,
-  `192.168.0.0/16`, `169.254.0.0/16`) по TCP/UDP и ICMPv4, сохраняя доступ к локальным устройствам
-  и WSL. Исходящие DNS-порты `53` и `853` (TCP/UDP) в обход туннеля при этом остаются заблокированы,
-  чтобы DNS-запросы не утекали через роутер. Выбранное значение запоминается в
-  `HKCU\Software\WireGuardKillSwitch\AllowLan`.
-- «Включить защиту» вызывает `Enable`, «Выключить защиту» вызывает `Rollback`.
-- Если правила брандмауэра изменились или включение прервалось, программа показывает
-  «Защита нарушена» и предлагает выключить защиту, то есть вернуть прежние настройки.
+- `scripts/WireGuardKillSwitch.ps1` — PowerShell script that configures Windows Defender Firewall.
+  It can also be run standalone in 64-bit PowerShell as Administrator.
+- `src/WireGuardKillSwitch` — .NET 10 (WinForms) desktop app. The script is embedded in the
+  executable and passed to Windows PowerShell over standard input without being written to disk.
 
-## Сборка
+## How It Works
 
-Нужен .NET 10 SDK. В Windows его можно установить так:
+- On startup, the app requests administrator privileges (UAC) and checks the current firewall state
+  via `Status -AsJson`.
+- Active tunnels are detected automatically by looking for connected `WireGuard Tunnel` network
+  adapters. If multiple tunnels are active, click the tunnel name to switch between them.
+- The VPN endpoint must match the tunnel configuration. If it uses a hostname (for example,
+  `vpn.example.com:51820`), the script pins it in the Windows `hosts` file so WireGuard can
+  reconnect without external DNS. Using an IP address instead of a configured hostname prevents the
+  tunnel from reconnecting after a reboot.
+  The app fills in the endpoint automatically (`Discover -UseSystem`) in this order:
+  1. from the tunnel configuration;
+  2. the endpoint used when protection was last enabled (`HKCU\Software\WireGuardKillSwitch\Endpoints`);
+  3. a hostname from the Windows DNS cache currently pointing to the connected server;
+  4. the connected server IP from `wg.exe show <tunnel> endpoints`.
+- Tunnel configurations (`C:\Program Files\WireGuard\Data\Configurations\<tunnel>.conf.dpapi`) are
+  read automatically once a tunnel is selected. Because the official WireGuard client encrypts them
+  with DPAPI for the `SYSTEM` account, the script runs a one-time scheduled task as `SYSTEM` that
+  returns only the `Endpoint` lines (via `HKLM\SOFTWARE\WireGuardKillSwitch\Discovery`) and deletes
+  itself immediately. Tunnel keys are never exposed. Discovered values are cached until the app
+  closes. Antivirus software may flag this scheduled task. If a tunnel was installed from a plain
+  `.conf` file, it is read directly without a task.
+- Before enabling protection, the app validates the endpoint: the port and IP must match the active
+  connection, a hostname must resolve to that IP, and if the tunnel config was read, the endpoint
+  must match it. If an IP is entered while a matching hostname exists in the DNS cache, the app
+  prompts to use the hostname instead.
+- **Allow local network** (enabled by default; `-AllowLan` in the script) permits outbound IPv4
+  traffic to private and link-local subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `169.254.0.0/16`) over TCP/UDP and ICMPv4, preserving access to local devices and WSL. Outbound
+  DNS ports `53` and `853` (TCP/UDP) outside the tunnel remain blocked so DNS queries cannot leak
+  through a local router. The preference is saved in `HKCU\Software\WireGuardKillSwitch\AllowLan`.
+- Enabling protection runs `Enable`; disabling protection runs `Rollback`.
+- If firewall rules change or enabling was interrupted, the app reports broken protection and offers
+  to disable protection to restore the previous firewall settings.
+
+## Building
+
+Requires the .NET 10 SDK. On Windows, install it with:
 
 ```powershell
 winget install Microsoft.DotNet.SDK.10
 ```
 
-Сборка одного исполняемого файла:
+Publish a self-contained single-file executable:
 
 ```powershell
 dotnet publish src\WireGuardKillSwitch -c Release
 ```
 
-Готовый файл: `src\WireGuardKillSwitch\bin\Release\net10.0-windows\win-x64\publish\WireGuardKillSwitch.exe`.
+Output file: `src\WireGuardKillSwitch\bin\Release\net10.0-windows\win-x64\publish\WireGuardKillSwitch.exe`.
 
-Собирать можно и в Linux/WSL (в проекте включено `EnableWindowsTargeting`), а запускать — только
-в Windows.
+The project can also be built on Linux/WSL (`EnableWindowsTargeting` is enabled), though the
+resulting binary runs only on Windows.
 
-### Сборка из WSL через Windows `dotnet.exe`
+### Building from WSL with Windows `dotnet.exe`
 
-Если проект лежит в файловой системе WSL, а .NET 10 SDK установлен только в Windows, сборку можно
-запустить прямо из WSL через Windows-версию `dotnet.exe`:
+If the repository is in the WSL filesystem and the .NET 10 SDK is installed only on Windows, you can
+build directly from WSL using Windows `dotnet.exe`:
 
 ```bash
 "/mnt/c/Program Files/dotnet/dotnet.exe" publish src/WireGuardKillSwitch -c Release --disable-build-servers < /dev/null
 ```
 
-Флаг `--disable-build-servers` и перенаправление `< /dev/null` нужны, чтобы фоновые процессы
-MSBuild/VBCSCompiler не удерживали дескрипторы WSL interop и команда не зависала после завершения
-сборки. При повторных сборках без изменения зависимостей можно добавить `--no-restore`.
+The `--disable-build-servers` flag and `< /dev/null` redirection prevent background
+MSBuild/VBCSCompiler processes from holding WSL interop handles and hanging after the build
+finishes. For incremental builds with no dependency changes, you can add `--no-restore`.
 
-## Ограничения
+## Limitations
 
-- Работает только с IPv4-адресом сервера.
-- При снятом флажке «Разрешить локальную сеть» защита блокирует и локальную сеть: разрешены только
-  туннель, UDP до сервера VPN и DHCPv4. При включённом флажке открыты приватные IPv4-подсети и
-  `169.254.0.0/16` (без DNS-портов `53` и `853`), а публичный IPv4 и весь IPv6 в обход туннеля
-  по-прежнему заблокированы.
-- Если IP-адрес сервера изменился, выключите защиту, переподключите туннель и включите её снова.
+- Supports IPv4 VPN server addresses only.
+- When **Allow local network** is unchecked, local-network traffic is blocked as well: only the
+  tunnel, UDP to the VPN endpoint, and DHCPv4 are allowed. When checked, private IPv4 subnets and
+  `169.254.0.0/16` are allowed (excluding DNS ports `53` and `853`), while public IPv4 and all IPv6
+  traffic outside the tunnel remain blocked.
+- If the VPN server's IP address changes, disable protection, reconnect the tunnel, and enable
+  protection again.

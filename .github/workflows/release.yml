@@ -73,6 +73,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
           IS_PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -81,17 +82,27 @@ jobs:
             'release/WireGuardKillSwitch.ps1',
             'release/SHA256SUMS.txt'
           )
+          $notesFile = "docs/release-notes/$env:APP_VERSION.md"
+          $hasNotesFile = Test-Path -LiteralPath $notesFile
 
           gh release view $env:RELEASE_TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:RELEASE_TAG @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($hasNotesFile) {
+              gh release edit $env:RELEASE_TAG --notes-file $notesFile
+            }
           } else {
             $ghArgs = @(
               'release', 'create', $env:RELEASE_TAG
             ) + $assets + @(
-              '--title', "WireGuard Kill Switch $env:RELEASE_TAG",
-              '--generate-notes'
+              '--title', "WireGuard Kill Switch $env:RELEASE_TAG"
             )
+            if ($hasNotesFile) {
+              $ghArgs += @('--notes-file', $notesFile)
+            } else {
+              $ghArgs += '--generate-notes'
+            }
             if ($env:IS_PRERELEASE -eq 'true') {
               $ghArgs += '--prerelease'
             }
