@@ -56,6 +56,19 @@ dotnet publish src\WireGuardKillSwitch -c Release
 Собирать можно и в Linux/WSL (в проекте включено `EnableWindowsTargeting`), а запускать — только
 в Windows.
 
+### Сборка из WSL через Windows `dotnet.exe`
+
+Если проект лежит в файловой системе WSL, а .NET 10 SDK установлен только в Windows, сборку можно
+запустить прямо из WSL через Windows-версию `dotnet.exe`:
+
+```bash
+"/mnt/c/Program Files/dotnet/dotnet.exe" publish src/WireGuardKillSwitch -c Release --disable-build-servers < /dev/null
+```
+
+Флаг `--disable-build-servers` и перенаправление `< /dev/null` нужны, чтобы фоновые процессы
+MSBuild/VBCSCompiler не удерживали дескрипторы WSL interop и команда не зависала после завершения
+сборки. При повторных сборках без изменения зависимостей можно добавить `--no-restore`.
+
 ## Ограничения
 
 - Работает только с IPv4-адресом сервера.
