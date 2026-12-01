@@ -1,4 +1,5 @@
 using System.Net.NetworkInformation;
+using System.Reflection;
 using WireGuardKillSwitch.Ui;
 
 namespace WireGuardKillSwitch;
@@ -66,7 +67,7 @@ internal sealed class MainForm : Form
         DoubleBuffered = true;
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "WireGuard Kill Switch";
+        Text = FormatWindowTitle();
         Icon = Theme.AppIcon;
         Font = Theme.UiFont(10.5f);
         tunnelMenu.Font = Theme.UiFont(9.5f);
@@ -733,6 +734,28 @@ internal sealed class MainForm : Form
         {
             settingEndpoint = false;
         }
+    }
+
+    private static string FormatWindowTitle()
+    {
+        var version = GetAppVersion();
+        return string.IsNullOrEmpty(version)
+            ? "WireGuard Kill Switch"
+            : $"WireGuard Kill Switch v{version}";
+    }
+
+    private static string GetAppVersion()
+    {
+        var info = typeof(MainForm).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            return plus >= 0 ? info[..plus] : info;
+        }
+
+        return typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? string.Empty;
     }
 
     private sealed class BufferedFlowLayoutPanel : FlowLayoutPanel

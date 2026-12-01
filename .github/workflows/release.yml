@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Extract version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag -replace '^v', ''
+          if ($version -notmatch '^(\d+\.\d+(?:\.\d+){0,2})(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Unsupported version tag format: '$tag'. Expected vMAJOR.MINOR[.PATCH][-PRERELEASE]."
+          }
+          $core = $Matches[1]
+          $isPrerelease = if ($version -like '*-*') { 'true' } else { 'false' }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "core=$core" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish single-file executable
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          APP_VERSION_CORE: ${{ steps.version.outputs.core }}
+        run: |
+          dotnet publish src/WireGuardKillSwitch `
+            -c Release `
+            -p:Version=$env:APP_VERSION `
+            -p:AssemblyVersion=$env:APP_VERSION_CORE `
+            -p:FileVersion=$env:APP_VERSION_CORE `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare release assets
+        shell: pwsh
+        run: |
+          Copy-Item scripts/WireGuardKillSwitch.ps1 release/WireGuardKillSwitch.ps1
+
+          $files = @('WireGuardKillSwitch.exe', 'WireGuardKillSwitch.ps1')
+          $sums = foreach ($file in $files) {
+            $hash = (Get-FileHash -Path "release/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path $PWD 'release/SHA256SUMS.txt'),
+            ($sums -join "`n") + "`n"
+          )
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $assets = @(
+            'release/WireGuardKillSwitch.exe',
+            'release/WireGuardKillSwitch.ps1',
+            'release/SHA256SUMS.txt'
+          )
+
+          gh release view $env:RELEASE_TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:RELEASE_TAG @assets --clobber
+          } else {
+            $ghArgs = @(
+              'release', 'create', $env:RELEASE_TAG
+            ) + $assets + @(
+              '--title', "WireGuard Kill Switch $env:RELEASE_TAG",
+              '--generate-notes'
+            )
+            if ($env:IS_PRERELEASE -eq 'true') {
+              $ghArgs += '--prerelease'
+            }
+            gh @ghArgs
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
